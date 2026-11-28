@@ -7,7 +7,7 @@
 
 - **多模态解析与原图回溯**：使用 Docling 解析 PDF 正文、表格和图片并保留元素页码映射；离线通过视觉模型（VLM）生成图表检索描述入库，问答命中图表时回传原表 HTML 与原图供多模态模型核对。
 - **混合检索与结构化校验**：通过 LLM 规划英文检索短语（支持跨语言提问），结合 Chroma 向量检索与 BM25 关键词检索双路召回，经 BGE Cross-Encoder 重排汇总证据；作答阶段执行 JSON 结构化校验与失败自纠错重试，证据不足时返回 `is_blank` 拒答。
-- **FastAPI 服务与 Dify 接入**：提供 `/health`、`/answer`（按提问语言作答并聚合去重页码）与 `/ingest`（单篇 PDF 增量入库与索引刷新）接口，可接入本地 Dify 对话流展示带 PDF 页码链接的问答结果。
+- **FastAPI 服务、容器化部署与 Dify 接入**：提供 `/health`、`/answer`（按提问语言作答并聚合去重页码）与 `/ingest`（单篇 PDF 增量入库与索引刷新）接口；支持 Docker Compose 一键容器化部署（含数据挂载、模型缓存卷、健康检查及跨平台索引路径兼容），并可接入本地 Dify 对话流展示带 PDF 页码链接的问答结果。
 
 ## 系统架构
 
@@ -52,19 +52,21 @@ flowchart TB
 ## 项目结构
 
 ```text
+Dockerfile                   # 分层构建 Python 3.14 + uv 运行镜像
+docker-compose.yml           # 本地私有化编排（回环端口、数据挂载、HF 模型缓存卷、健康检查）
 service/
 └── app.py                   # FastAPI 在线问答（/answer）、增量入库（/ingest）与健康检查（/health）
 src/wattbot_simple/
 ├── ingest.py                # Docling 解析、原表截图保存、VLM 图表描述与分块
 ├── index.py                 # 单篇增量入库与批量建库
 ├── retrieve.py              # Query Planning、Chroma + BM25 混合召回与 BGE 重排
-├── generate.py              # 图文证据组装、JSON 校验自纠错与拒答
+├── generate.py              # 图文证据组装、跨平台路径兼容、JSON 校验自纠错与拒答
 ├── model.py                 # DeepSeek 模型客户端与图片块编码
 ├── predict.py               # 离线批量预测、断点续跑与引用还原
 ├── cost.py                  # 逐题耗时、词元与费用核算
 └── main.py                  # 建库与预测组合入口
 tests/
-├── test_api.py              # FastAPI 接口与增量入库离线单测
+├── test_api.py              # FastAPI 接口、增量入库与跨平台路径兼容离线单测
 └── test_prediction_flow.py  # 检索规划、引用还原、拒答与断点续跑离线单测
 ```
 
@@ -102,6 +104,20 @@ DEEPSEEK_API_KEY=填写密钥
 
 ### 2. 启动在线 API 服务
 
+**方式 A：Docker Compose 容器化部署（推荐）**
+
+挂载本地 `chroma_db/`、`artifacts/`、`papers/` 与 `input/` 目录（兼容 Windows 建库索引在 Linux 容器内直接读取），并将 BGE 模型缓存在独立命名卷 `hf_cache` 中，避免重建容器重复下载：
+
+```powershell
+# 构建并后台启动（首次会下载 BGE 模型，后续重建秒级复用分层与模型缓存）
+docker compose up -d --build
+
+# 确认健康检查通过（healthy）
+docker compose ps
+```
+
+**方式 B：本地直接运行**
+
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn service.app:app --host 0.0.0.0 --port 8000
 ```
@@ -114,10 +130,12 @@ DEEPSEEK_API_KEY=填写密钥
 ### 3. 接入本地 Dify 对话流（可选）
 
 使用 Docker Desktop（WSL 2 + Ubuntu）部署 Dify 1.20.0 时：
-1. 在 Dify 的 `.env` 中配置 `SSRF_PROXY_ALLOW_PRIVATE_DOMAINS=host.docker.internal`，允许容器访问宿主机 `8000` 端口。
-2. 在 Dify 工作室创建 Chatflow，删除默认 LLM 节点，按以下链路连接（也可通过 OpenAPI 自定义工具直接调用 `wattbot_answer`）：
+1. 在 Dify 的 `.env` 中配置 `SSRF_PROXY_ALLOW_PRIVATE_DOMAINS=host.docker.internal`，允许 `ssrf_proxy` 放行对 `8000` 端口的调用。
+2. 在 Dify 工作室创建 Chatflow，删除默认 LLM 节点，按以下链路连接（加入状态码条件分支，避免后端异常导致代码解析节点报错）：
    ```text
-   用户输入 → 模板转换（组装 JSON）→ HTTP 请求（POST http://host.docker.internal:8000/answer）→ 代码执行（格式化 Markdown 来源与页码）→ 直接回复
+   用户输入 → 模板转换（tojson 安全转义）→ HTTP 请求（POST http://host.docker.internal:8000/answer）→ 条件分支（status_code == 200）
+                                                                                                         ├── IF   → 代码执行（格式化 Markdown 来源与页码）→ 直接回复
+                                                                                                         └── ELSE → 直接回复（状态码降级提示）
    ```
 3. 发布为 Web App 后，即可用中/英文提问并点击来源链接核对 PDF 对应页码。
 
