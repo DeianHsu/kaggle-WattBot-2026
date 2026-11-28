@@ -44,7 +44,8 @@ def load_image_block(image, document_dir):
     uri = str(image.uri)
     if uri.startswith("data:"):
         return create_image_block(url=uri)
-    image_path = document_dir / uri
+    # 兼容 Windows 建库写入 document.json 的反斜杠相对路径。
+    image_path = document_dir / uri.replace("\\", "/")
     return create_image_block(
         base64=b64encode(image_path.read_bytes()).decode("ascii"),
         mime_type=image.mimetype,

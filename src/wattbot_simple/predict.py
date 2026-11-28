@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from wattbot_simple.cost import record_cost
-from wattbot_simple.generate import generate_answer
+from wattbot_simple.generate import extract_paper_id, generate_answer
 from wattbot_simple.index import open_chroma_store
 from wattbot_simple.model import create_llm
 from wattbot_simple.retrieve import (
@@ -43,7 +43,7 @@ def predict_question(question, retriever, llm, paper_urls):
     else:
         # 将证据标签合并为论文标识，再从元数据中取得对应链接。
         paper_ids = list(dict.fromkeys(
-            Path(citation_map[label]["source"]).stem
+            extract_paper_id(citation_map[label]["source"])
             for label in result["citations"]
         ))
         ref_id = json.dumps(paper_ids)

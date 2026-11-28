@@ -261,6 +261,75 @@ class ServiceApiTest(unittest.TestCase):
         self.assertIs(first, second)
         mock_load.assert_called_once()
 
+    # 验证在 Linux 容器挂载 Windows 索引时，路径分隔符与回退定位均可正确解析。
+    def test_cross_platform_windows_paths_in_metadata_and_images(self):
+        from types import SimpleNamespace
+        from wattbot_simple import generate, model
+
+        win_source = r"D:\Study\Pycharm\Projects\WattBot_Simple\papers\iea2025.pdf"
+        self.assertEqual(generate.extract_paper_id(win_source), "iea2025")
+
+        with (
+            patch.object(api_module, "retrieve_evidence", return_value=["chunk_1"]),
+            patch.object(
+                api_module,
+                "generate_answer",
+                return_value=(
+                    {
+                        "answer": "Matched.",
+                        "answer_value": "1.5",
+                        "citations": ["Evidence_0"],
+                    },
+                    {
+                        "Evidence_0": {
+                            "source": win_source,
+                            "pages": [2],
+                        },
+                    },
+                ),
+            ),
+        ):
+            response = self.client.post("/answer", json={"question": "test"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["citations"],
+            [
+                {
+                    "paper_id": "iea2025",
+                    "url": "https://example.test/iea2025.pdf",
+                    "pages": [2],
+                }
+            ],
+        )
+
+        with tempfile.TemporaryDirectory(prefix="wattbot-path-") as tmpdir:
+            root = Path(tmpdir)
+            fallback_doc = root / "artifacts" / "iea2025" / "document.json"
+            fallback_doc.parent.mkdir(parents=True, exist_ok=True)
+            fallback_doc.write_text("{}", encoding="utf-8")
+
+            with patch.object(generate, "ROOT_DIR", root):
+                resolved = generate._resolve_document_path(
+                    r"D:\nonexistent\artifacts\iea2025\document.json",
+                    "iea2025",
+                )
+            self.assertEqual(resolved, fallback_doc)
+
+            image_file = fallback_doc.parent / "document_artifacts" / "fig_0.png"
+            image_file.parent.mkdir(parents=True, exist_ok=True)
+            image_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+            fake_image = SimpleNamespace(
+                uri=r"document_artifacts\fig_0.png",
+                mimetype="image/png",
+            )
+            block = model.load_image_block(fake_image, fallback_doc.parent)
+            self.assertEqual(block["mime_type"], "image/png")
+            self.assertEqual(
+                base64.b64decode(block["base64"]),
+                b"\x89PNG\r\n\x1a\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

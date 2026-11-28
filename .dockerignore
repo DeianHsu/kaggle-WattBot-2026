@@ -1,0 +1,27 @@
+# 版本控制、IDE 与非运行文件
+.git
+.idea
+AGENTS.md
+tests
+
+# 本地虚拟环境与 Python 编译缓存
+.venv
+**/__pycache__
+**/*.pyc
+
+# 敏感配置（运行时通过 env_file 注入）
+.env
+.env.*
+
+# 大体积本地数据（运行时通过 volumes 挂载）
+artifacts/
+chroma_db/
+input/
+papers/
+
+# 本地评测报告与提交产物
+reports/
+submission*.csv
+submission*.json
+*_cost.json
+*_cost.json.tmp

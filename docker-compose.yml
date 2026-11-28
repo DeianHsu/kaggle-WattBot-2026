@@ -1,0 +1,33 @@
+services:
+  wattbot-api:
+    image: wattbot-api:latest
+    build: .
+    container_name: wattbot-api
+    # 1. 只绑定本机回环端口，防止无鉴权接口暴露给外部
+    ports:
+      - "127.0.0.1:8000:8000"
+    # 2. 运行时注入密钥，不把 .env 打进镜像
+    env_file:
+      - .env
+    environment:
+      # 指定 HuggingFace 缓存路径，配合下面的命名卷持久化模型
+      HF_HOME: /cache/huggingface
+    # 3. 挂载宿主机业务数据目录 + 独立模型缓存卷
+    volumes:
+      - ./chroma_db:/app/chroma_db
+      - ./artifacts:/app/artifacts
+      - ./papers:/app/papers
+      - ./input:/app/input
+      - hf_cache:/cache/huggingface
+    # 4. 健康检查（slim 镜像没有 curl，直接用容器自带的 python 探测）
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    # 异常退出或重启电脑后自动拉起（手动 stop 除外）
+    restart: unless-stopped
+
+volumes:
+  hf_cache:

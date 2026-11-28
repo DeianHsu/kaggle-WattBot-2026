@@ -9,7 +9,7 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, StringConstraints
 
-from wattbot_simple.generate import generate_answer
+from wattbot_simple.generate import extract_paper_id, generate_answer
 from wattbot_simple.index import index_pdf, open_chroma_store
 from wattbot_simple.model import create_llm
 from wattbot_simple.retrieve import (
@@ -121,7 +121,7 @@ def answer(body: AnswerRequest, request: Request) -> AnswerResponse:
     pages_by_paper: dict[str, set[int]] = {}
     for label in result["citations"]:
         citation = citation_map[label]
-        paper_id = Path(citation["source"]).stem
+        paper_id = extract_paper_id(citation["source"])
         pages_by_paper.setdefault(paper_id, set()).update(citation["pages"])
 
     citations = [

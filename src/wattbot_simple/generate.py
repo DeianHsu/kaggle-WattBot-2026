@@ -3,7 +3,7 @@
 
 from functools import lru_cache
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from docling_core.types import DoclingDocument
 from docling_core.types.doc import RefItem
@@ -12,6 +12,24 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.content import create_text_block
 
 from wattbot_simple.model import load_image_block
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+
+
+# 兼容 Windows 与 Linux 索引路径，统一提取论文标识。
+def extract_paper_id(source: str) -> str:
+    return PurePosixPath(str(source).replace("\\", "/")).stem
+
+
+# 优先按原路径读取解析文档，跨平台挂载失效时回退到当前项目 artifacts 目录。
+def _resolve_document_path(document_path_str: str, paper_id: str) -> Path:
+    document_path = Path(document_path_str)
+    if document_path.is_file():
+        return document_path
+    fallback = ROOT_DIR / "artifacts" / paper_id / "document.json"
+    if fallback.is_file():
+        return fallback
+    return document_path
 
 
 # 规定正式作答的答案字段、数值格式和证据不足时的填写方式。
@@ -79,10 +97,11 @@ def build_evidence_blocks(evidence):
         if visual_items:
             text = "Check the original image to verify the details.\n" + text
 
+        paper_id = metadata.get("pdf_stem") or extract_paper_id(metadata["source"])
         evidence_blocks.append(
             create_text_block(
                 f"[{label}]\n"
-                f"Paper ID: {Path(metadata['source']).stem}\n"
+                f"Paper ID: {paper_id}\n"
                 f"{text}"
             )
         )
@@ -103,7 +122,7 @@ def build_evidence_blocks(evidence):
             continue
 
         # 按原始元素标识取回完整图表，补充检索文字没有包含的内容。
-        document_path = Path(metadata["document_path"])
+        document_path = _resolve_document_path(metadata["document_path"], paper_id)
         pdf_document = _load_docling_document(str(document_path))
         for item in visual_items:
             element = RefItem(cref=item["self_ref"]).resolve(pdf_document)
