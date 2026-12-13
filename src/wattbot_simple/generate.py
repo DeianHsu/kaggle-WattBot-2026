@@ -3,7 +3,7 @@
 
 from functools import cache, lru_cache
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from docling_core.types import DoclingDocument
 from docling_core.types.doc import RefItem
@@ -11,24 +11,8 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.content import create_image_block, create_text_block
 
-from wattbot_simple import ROOT_DIR
+from wattbot_simple import ARTIFACTS_DIR
 from wattbot_simple.model import load_image_data
-
-
-# 兼容 Windows 与 Linux 索引路径，统一提取论文标识。
-def extract_paper_id(source: str) -> str:
-    return PurePosixPath(str(source).replace("\\", "/")).stem
-
-
-# 优先按原路径读取解析文档，跨平台挂载失效时回退到当前项目 artifacts 目录。
-def _resolve_document_path(document_path_str: str, paper_id: str) -> Path:
-    document_path = Path(document_path_str)
-    if document_path.is_file():
-        return document_path
-    fallback = ROOT_DIR / "artifacts" / paper_id / "document.json"
-    if fallback.is_file():
-        return fallback
-    return document_path
 
 
 # 规定正式作答的答案字段、数值格式和证据不足时的填写方式。
@@ -68,8 +52,8 @@ Example JSON
 
 # 缓存已反序列化的 Docling 解析文档，减少同一篇论文图表命中时的磁盘开销。
 @lru_cache(maxsize=64)
-def _load_docling_document(document_path_str: str) -> DoclingDocument:
-    return DoclingDocument.load_from_json(Path(document_path_str))
+def _load_docling_document(document_dir: Path) -> DoclingDocument:
+    return DoclingDocument.load_from_json(document_dir / "document.json")
 
 
 # 根据接口模式选择英文评测提示词或跟随提问语言作答的提示词。
@@ -84,18 +68,19 @@ def _build_answer_prompt(*, follow_question_language: bool) -> str:
     )
 
 
-def _load_visual(document_path, ref, label):
-    document = _load_docling_document(str(document_path))
+def _load_visual(pdf_stem, ref):
+    document_dir = ARTIFACTS_DIR / pdf_stem
+    document = _load_docling_document(document_dir)
     element = RefItem(cref=ref).resolve(document)
     table_text = None
-    if label == "table":
+    if element.label == "table":
         table_text = (
             "The extracted table text may be incomplete or misaligned. "
             "Use the original image below to verify the values, rows, "
             "and columns.\n"
             + element.export_to_html(doc=document)
         )
-    return table_text, load_image_data(element.image, document_path.parent)
+    return table_text, load_image_data(element.image, document_dir)
 
 
 def build_evidence_blocks(evidence):
@@ -108,13 +93,13 @@ def build_evidence_blocks(evidence):
         # 将检索文字和论文标识放在同一个证据标签下。
         label = f"Evidence_{num}"
         metadata = chunk.metadata
-        items = json.loads(metadata["dl_meta"])["doc_items"]
-        visual_items = [item for item in items if item["label"] in {"table", "picture"}]
+        citation_map[label] = metadata
+        paper_id = metadata["pdf_stem"]
+        visual_refs = metadata.get("visual_refs", ())
         text = chunk.page_content
-        if visual_items:
+        if visual_refs:
             text = "Check the original image to verify the details.\n" + text
 
-        paper_id = metadata.get("pdf_stem") or extract_paper_id(metadata["source"])
         evidence_blocks.append(
             create_text_block(
                 f"[{label}]\n"
@@ -123,23 +108,8 @@ def build_evidence_blocks(evidence):
             )
         )
 
-        # 从原始元素收集页码，记录标签对应的真实来源。
-        pages = sorted({
-            prov["page_no"]
-            for item in items
-            for prov in item["prov"]
-        })
-        citation_map[label] = {"paper_id": paper_id, "pages": pages}
-
-        if not visual_items:
-            continue
-
-        # 按原始元素标识取回完整图表，补充检索文字没有包含的内容。
-        document_path = _resolve_document_path(metadata["document_path"], paper_id)
-        for item in visual_items:
-            table_text, image_data = load_visual(
-                document_path, item["self_ref"], item["label"],
-            )
+        for ref in visual_refs:
+            table_text, image_data = load_visual(paper_id, ref)
             if table_text is not None:
                 evidence_blocks.append(create_text_block(table_text))
             evidence_blocks.append(create_image_block(**image_data))

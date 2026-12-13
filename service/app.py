@@ -120,7 +120,7 @@ def answer(body: AnswerRequest, request: Request) -> AnswerResponse:
     pages_by_paper: dict[str, set[int]] = {}
     for label in result["citations"]:
         citation = citation_map[label]
-        paper_id = citation["paper_id"]
+        paper_id = citation["pdf_stem"]
         pages_by_paper.setdefault(paper_id, set()).update(citation["pages"])
 
     citations = [

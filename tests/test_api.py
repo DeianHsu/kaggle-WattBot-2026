@@ -1,5 +1,4 @@
 import base64
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -78,11 +77,11 @@ class ServiceApiTest(unittest.TestCase):
                     },
                     {
                         "Evidence_0": {
-                            "paper_id": "iea2025",
+                            "pdf_stem": "iea2025",
                             "pages": [14, 13],
                         },
                         "Evidence_1": {
-                            "paper_id": "iea2025",
+                            "pdf_stem": "iea2025",
                             "pages": [14, 49],
                         },
                     },
@@ -137,7 +136,7 @@ class ServiceApiTest(unittest.TestCase):
                     },
                     {
                         "Evidence_0": {
-                            "paper_id": "custom_report",
+                            "pdf_stem": "custom_report",
                             "pages": [3],
                         },
                     },
@@ -258,24 +257,33 @@ class ServiceApiTest(unittest.TestCase):
         with patch.object(
             generate.DoclingDocument, "load_from_json", return_value=object(),
         ) as mock_load:
-            first = generate._load_docling_document("artifacts/iea2025/document.json")
-            second = generate._load_docling_document("artifacts/iea2025/document.json")
+            directory = Path("artifacts/iea2025")
+            first = generate._load_docling_document(directory)
+            second = generate._load_docling_document(directory)
         self.assertIs(first, second)
         mock_load.assert_called_once()
 
-    # 验证在 Linux 容器挂载 Windows 索引时，路径分隔符与回退定位均可正确解析。
-    def test_cross_platform_windows_paths_in_metadata_and_images(self):
+    # 只凭论文编号定位当前目录中的解析产物，图片引用可以来自 Windows。
+    def test_answer_resolves_images_by_paper_id(self):
         from types import SimpleNamespace
-        from wattbot_simple import generate, model
+        from wattbot_simple import generate
 
-        win_source = r"D:\Study\Pycharm\Projects\WattBot_Simple\papers\iea2025.pdf"
+        artifacts = self.papers_dir.parent / "artifacts"
+        directory = artifacts / "iea2025"
+        image_file = directory / "document_artifacts" / "fig_0.png"
+        image_file.parent.mkdir(parents=True)
+        image_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+        image = SimpleNamespace(
+            uri=r"document_artifacts\fig_0.png", mimetype="image/png",
+        )
+        picture = SimpleNamespace(label="picture", image=image)
         chunk = Document(
             page_content="The value is 1.5.",
             metadata={
-                "source": win_source,
-                "dl_meta": json.dumps({
-                    "doc_items": [{"label": "text", "prov": [{"page_no": 2}]}],
-                }),
+                "chunk_id": "iea2025_0",
+                "pdf_stem": "iea2025",
+                "pages": [2],
+                "visual_refs": ["#/pictures/0"],
             },
         )
         self.llm.invoke.return_value = {
@@ -285,10 +293,21 @@ class ServiceApiTest(unittest.TestCase):
             "explanation": "The paper gives the value.",
             "citations": ["Evidence_0"],
         }
-        with patch.object(api_module, "retrieve_evidence", return_value=[chunk]):
+        with (
+            patch.object(api_module, "retrieve_evidence", return_value=[chunk]),
+            patch.object(generate, "ARTIFACTS_DIR", artifacts),
+            patch.object(
+                generate.DoclingDocument, "load_from_json",
+                return_value=SimpleNamespace(pictures=[picture]),
+            ) as load,
+        ):
             response = self.client.post("/answer", json={"question": "test"})
 
         self.assertEqual(response.status_code, 200)
+        load.assert_called_once_with(directory / "document.json")
+        block = self.llm.invoke.call_args.args[0][-1].content[-1]
+        self.assertEqual(block["mime_type"], "image/png")
+        self.assertEqual(base64.b64decode(block["base64"]), image_file.read_bytes())
         self.assertEqual(
             response.json()["citations"],
             [
@@ -299,33 +318,6 @@ class ServiceApiTest(unittest.TestCase):
                 }
             ],
         )
-
-        with tempfile.TemporaryDirectory(prefix="wattbot-path-") as tmpdir:
-            root = Path(tmpdir)
-            fallback_doc = root / "artifacts" / "iea2025" / "document.json"
-            fallback_doc.parent.mkdir(parents=True, exist_ok=True)
-            fallback_doc.write_text("{}", encoding="utf-8")
-
-            with patch.object(generate, "ROOT_DIR", root):
-                resolved = generate._resolve_document_path(
-                    r"D:\nonexistent\artifacts\iea2025\document.json",
-                    "iea2025",
-                )
-            self.assertEqual(resolved, fallback_doc)
-
-            image_file = fallback_doc.parent / "document_artifacts" / "fig_0.png"
-            image_file.parent.mkdir(parents=True, exist_ok=True)
-            image_file.write_bytes(b"\x89PNG\r\n\x1a\n")
-            fake_image = SimpleNamespace(
-                uri=r"document_artifacts\fig_0.png",
-                mimetype="image/png",
-            )
-            block = model.load_image_block(fake_image, fallback_doc.parent)
-            self.assertEqual(block["mime_type"], "image/png")
-            self.assertEqual(
-                base64.b64decode(block["base64"]),
-                b"\x89PNG\r\n\x1a\n",
-            )
 
 
 if __name__ == "__main__":

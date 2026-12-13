@@ -60,7 +60,7 @@ src/wattbot_simple/
 ├── ingest.py                # Docling 解析、原表截图保存、VLM 图表描述与分块
 ├── index.py                 # 单篇增量入库与批量建库
 ├── retrieve.py              # Query Planning、Chroma + BM25 混合召回与 BGE 重排
-├── generate.py              # 图文证据组装、跨平台路径兼容、JSON 校验自纠错与拒答
+├── generate.py              # 按论文编号回查图表、组装证据、JSON 校验自纠错与拒答
 ├── model.py                 # DeepSeek 模型客户端与图片块编码
 ├── predict.py               # 离线批量预测、断点续跑与引用还原
 ├── cost.py                  # 逐题耗时、词元与费用核算
@@ -101,6 +101,10 @@ DEEPSEEK_API_KEY=填写密钥
 ```powershell
 .\.venv\Scripts\python.exe -m wattbot_simple.index
 ```
+
+每个检索块在分块时记录 `chunk_id`、`pdf_stem` 和页码列表 `pages`，包含图表时再记录按原文顺序排列的 `visual_refs`。图表从 `artifacts/<pdf_stem>/document.json` 和同目录的图片读取，迁移部署时请一并保留 `chroma_db/` 和 `artifacts/`。
+
+旧版 `dl_meta` 索引需要先迁移或另建新库。增量建库会跳过已有论文，无法自动转换旧格式。
 
 ### 2. 启动在线 API 服务
 

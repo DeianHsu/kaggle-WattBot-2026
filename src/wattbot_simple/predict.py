@@ -41,7 +41,7 @@ def predict_question(question, retriever, llm, paper_urls):
     else:
         # 将证据标签合并为论文标识，再从元数据中取得对应链接。
         paper_ids = list(dict.fromkeys(
-            citation_map[label]["paper_id"] for label in result["citations"]
+            citation_map[label]["pdf_stem"] for label in result["citations"]
         ))
         ref_id = json.dumps(paper_ids)
         ref_url = json.dumps([paper_urls[paper_id] for paper_id in paper_ids])

@@ -1,6 +1,5 @@
 # 使用 Docling 解析 PDF 论文，并把正文、表格和图片相关文字切分为检索块。
 # 保存结构化解析文档和图表原图，供回答时回查完整证据。
-# 为每个文本块保留来源、原始元素和解析文件路径。
 
 from pathlib import Path
 from docling.datamodel.base_models import InputFormat
@@ -14,7 +13,7 @@ from docling_core.types.doc import (
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from wattbot_simple import EMBEDDING_MODEL, ROOT_DIR
+from wattbot_simple import ARTIFACTS_DIR, EMBEDDING_MODEL
 from wattbot_simple.model import describe_image, load_image_block
 
 
@@ -44,10 +43,9 @@ def create_converter_and_chunker():
     return converter, chunker
 
 
-# 将解析文档转成检索块，并保留来源、原始元素和解析文件位置。
+# 将解析文档转成检索块，保留引用页码和原图表的定位信息。
 def chunk_pdf_document(
-    pdf_path, pdf_document, document_path, chunker, parsed_pages,
-    visual_descriptions,
+    pdf_stem, pdf_document, chunker, parsed_pages, visual_descriptions,
 ):
     # 由分块器处理正文和表格，保留后续回查原文所需的元素标识。
     docling_chunks = list(chunker.chunk(pdf_document))
@@ -98,19 +96,33 @@ def chunk_pdf_document(
         for item, description in visual_descriptions
     )
 
-    # 过滤没有文字的块，再转换成检索和建库使用的文档对象。
-    chunks = [
-        Document(
+    chunks = []
+    for chunk in docling_chunks:
+        if not chunk.text.strip():
+            continue
+
+        chunk_id = f"{pdf_stem}_{len(chunks)}"
+        items = chunk.meta.doc_items
+        pages = sorted({prov.page_no for item in items for prov in item.prov})
+        metadata = {
+            "chunk_id": chunk_id,
+            "pdf_stem": pdf_stem,
+            "pages": pages,
+        }
+        # 页码可以合并，图表要按原顺序逐个展示。Chroma 不接受空列表。
+        visual_refs = [
+            item.self_ref
+            for item in items
+            if item.label in {"table", "picture"}
+        ]
+        if visual_refs:
+            metadata["visual_refs"] = visual_refs
+
+        chunks.append(Document(
+            id=chunk_id,
             page_content=chunker.contextualize(chunk),
-            metadata={
-                "source": str(pdf_path),
-                "document_path": str(document_path),
-                "dl_meta": chunk.meta.export_json_dict(),
-            },
-        )
-        for chunk in docling_chunks
-        if chunk.text.strip()
-    ]
+            metadata=metadata,
+        ))
     return chunks
 
 
@@ -122,9 +134,8 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
     parsed_pages = {page.page_no: page.parsed_page for page in pdf_result.pages}
 
     # 将结构化文档和图片保存到论文对应目录，供问答时回查完整证据。
-    output_dir = ROOT_DIR / "artifacts" / pdf_path.stem
+    output_dir = ARTIFACTS_DIR / pdf_path.stem
     output_dir.mkdir(parents=True, exist_ok=True)
-    document_path = output_dir / "document.json"
 
     # 保存原表截图，并将相对路径写入表格元素，供回答时读取。
     for num, table in enumerate(pdf_document.tables):
@@ -147,7 +158,7 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
 
     # 在结构化文档里保存图片引用，供答题时按元素取回原图。
     pdf_document.save_as_json(
-        document_path,
+        output_dir / "document.json",
         artifacts_dir=Path("document_artifacts"),
         image_mode=ImageRefMode.REFERENCED,
     )
@@ -162,6 +173,5 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
         visual_descriptions.append((item, description))
 
     return chunk_pdf_document(
-        pdf_path, pdf_document, document_path, chunker, parsed_pages,
-        visual_descriptions,
+        pdf_path.stem, pdf_document, chunker, parsed_pages, visual_descriptions,
     )

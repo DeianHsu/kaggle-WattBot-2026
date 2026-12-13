@@ -1,6 +1,5 @@
 # 建立和打开本地 Chroma 论文索引。
 
-import json
 from argparse import ArgumentParser
 from pathlib import Path
 
@@ -39,16 +38,6 @@ def _add_pdf(pdf_path, chroma_store, converter, chunker, vlm):
     chunks = ingest_pdf(pdf_path, converter, chunker, vlm)
     if not chunks:
         raise ValueError(f"{pdf_path.name} 未生成可用的检索块")
-
-    # 分配检索块标识，并将原始元素信息转成索引可保存的字符串。
-    pdf_stem = pdf_path.stem
-    for chunk_no, chunk in enumerate(chunks):
-        chunk.id = f"{pdf_stem}_{chunk_no}"
-        chunk.metadata.update(
-            chunk_id=chunk.id,
-            pdf_stem=pdf_stem,
-            dl_meta=json.dumps(chunk.metadata["dl_meta"], ensure_ascii=False),
-        )
 
     chroma_store.add_documents(chunks)
     return len(chunks)

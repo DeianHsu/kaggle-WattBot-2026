@@ -34,14 +34,9 @@ def _response(content):
 # 为每篇模拟论文提供一块带来源和页码的文本证据。
 def _chunk(paper):
     return Document(
+        id=paper,
         page_content=f"{paper} reports a measurement.",
-        metadata={
-            "chunk_id": paper,
-            "source": f"{paper}.pdf",
-            "dl_meta": json.dumps({
-                "doc_items": [{"label": "text", "prov": [{"page_no": 1}]}],
-            }),
-        },
+        metadata={"chunk_id": paper, "pdf_stem": paper, "pages": [1]},
     )
 
 
@@ -111,15 +106,8 @@ class PredictionFlowTest(unittest.TestCase):
     # 同一张表可以支持多条证据，每条都保留原图和独立的消息块标识。
     def test_repeated_table_is_reused_only_within_one_question(self):
         chunk = _chunk("a")
-        chunk.metadata.update(
-            document_path=str(self.questions.parent / "document.json"),
-            dl_meta=json.dumps({"doc_items": [{
-                "label": "table",
-                "self_ref": "#/tables/0",
-                "prov": [{"page_no": 3}],
-            }]}),
-        )
-        table = Mock()
+        chunk.metadata["visual_refs"] = ["#/tables/0"]
+        table = Mock(label="table")
         table.image.uri = "data:image/png;base64,YQ=="
         table.export_to_html.return_value = "<table>1</table>"
         document = Mock(tables=[table])
