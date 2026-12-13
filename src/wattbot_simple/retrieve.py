@@ -33,16 +33,17 @@ Return JSON in this format.
 # 组合语义相似度和关键词匹配，兼顾同义表述与原文术语。
 def create_hybrid_retriever(chroma_store):
     # 读取全部索引文本，供关键词检索器建立词频统计。
-    chunk_ids = chroma_store.get(include=[])["ids"]
-    if not chunk_ids:
+    data = chroma_store.get(include=["documents", "metadatas"])
+    if not data["ids"]:
         raise ValueError("索引为空，请先完成建库")
-    chunks = chroma_store.get_by_ids(chunk_ids)
     vector_retriever = chroma_store.as_retriever(
         search_type="similarity",
         search_kwargs={"k": 30},
     )
-    bm25_retriever = BM25Retriever.from_documents(
-        documents=chunks,
+    bm25_retriever = BM25Retriever.from_texts(
+        texts=data["documents"],
+        metadatas=data["metadatas"],
+        ids=data["ids"],
         k=30,
         preprocess_func=lambda text: re.findall(r"\w+", text.lower()),
     )
@@ -71,11 +72,10 @@ def create_evidence_retriever(chroma_store, reranker=None):
     if reranker is None:
         reranker = create_reranker()
 
-    evidence_retriever = ContextualCompressionRetriever(
+    return ContextualCompressionRetriever(
         base_retriever=hybrid_retriever,
         base_compressor=reranker,
     )
-    return evidence_retriever
 
 
 # 合并原问题和模型规划的子查询，检索并汇总本题的证据。

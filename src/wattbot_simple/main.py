@@ -1,6 +1,7 @@
 # 命令行入口，先补齐论文索引，再执行批量预测。
 
-from wattbot_simple.index import build_chroma_index, PAPERS_DIR
+from wattbot_simple import PAPERS_DIR
+from wattbot_simple.index import build_chroma_index
 from wattbot_simple.predict import parse_args, predict
 
 

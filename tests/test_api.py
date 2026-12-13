@@ -1,10 +1,12 @@
 import base64
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
+from langchain_core.documents import Document
 
 from service import app as api_module
 
@@ -76,11 +78,11 @@ class ServiceApiTest(unittest.TestCase):
                     },
                     {
                         "Evidence_0": {
-                            "source": "papers/iea2025.pdf",
+                            "paper_id": "iea2025",
                             "pages": [14, 13],
                         },
                         "Evidence_1": {
-                            "source": "papers/iea2025.pdf",
+                            "paper_id": "iea2025",
                             "pages": [14, 49],
                         },
                     },
@@ -135,7 +137,7 @@ class ServiceApiTest(unittest.TestCase):
                     },
                     {
                         "Evidence_0": {
-                            "source": "papers/custom_report.pdf",
+                            "paper_id": "custom_report",
                             "pages": [3],
                         },
                     },
@@ -267,28 +269,23 @@ class ServiceApiTest(unittest.TestCase):
         from wattbot_simple import generate, model
 
         win_source = r"D:\Study\Pycharm\Projects\WattBot_Simple\papers\iea2025.pdf"
-        self.assertEqual(generate.extract_paper_id(win_source), "iea2025")
-
-        with (
-            patch.object(api_module, "retrieve_evidence", return_value=["chunk_1"]),
-            patch.object(
-                api_module,
-                "generate_answer",
-                return_value=(
-                    {
-                        "answer": "Matched.",
-                        "answer_value": "1.5",
-                        "citations": ["Evidence_0"],
-                    },
-                    {
-                        "Evidence_0": {
-                            "source": win_source,
-                            "pages": [2],
-                        },
-                    },
-                ),
-            ),
-        ):
+        chunk = Document(
+            page_content="The value is 1.5.",
+            metadata={
+                "source": win_source,
+                "dl_meta": json.dumps({
+                    "doc_items": [{"label": "text", "prov": [{"page_no": 2}]}],
+                }),
+            },
+        )
+        self.llm.invoke.return_value = {
+            "answer": "Matched.",
+            "answer_value": "1.5",
+            "supporting_materials": chunk.page_content,
+            "explanation": "The paper gives the value.",
+            "citations": ["Evidence_0"],
+        }
+        with patch.object(api_module, "retrieve_evidence", return_value=[chunk]):
             response = self.client.post("/answer", json={"question": "test"})
 
         self.assertEqual(response.status_code, 200)

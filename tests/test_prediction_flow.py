@@ -13,7 +13,7 @@ from langchain_core.language_models.fake_chat_models import (
 from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import JsonOutputParser
 
-from wattbot_simple import predict
+from wattbot_simple import generate, predict
 from wattbot_simple.retrieve import retrieve_evidence
 
 
@@ -107,6 +107,35 @@ class PredictionFlowTest(unittest.TestCase):
             [call(query) for query in [question, *queries]],
         )
         self.assertEqual(evidence, chunks)
+
+    # 同一张表可以支持多条证据，每条都保留原图和独立的消息块标识。
+    def test_repeated_table_is_reused_only_within_one_question(self):
+        chunk = _chunk("a")
+        chunk.metadata.update(
+            document_path=str(self.questions.parent / "document.json"),
+            dl_meta=json.dumps({"doc_items": [{
+                "label": "table",
+                "self_ref": "#/tables/0",
+                "prov": [{"page_no": 3}],
+            }]}),
+        )
+        table = Mock()
+        table.image.uri = "data:image/png;base64,YQ=="
+        table.export_to_html.return_value = "<table>1</table>"
+        document = Mock(tables=[table])
+        with patch.object(generate, "_load_docling_document", return_value=document):
+            blocks, citations = generate.build_evidence_blocks([chunk, chunk])
+            table.export_to_html.assert_called_once()
+            table.image.uri = "data:image/png;base64,Yg=="
+            next_blocks, _ = generate.build_evidence_blocks([chunk])
+
+        self.assertEqual(list(citations), ["Evidence_0", "Evidence_1"])
+        types = [block["type"] for block in blocks]
+        self.assertEqual(types, ["text", "text", "image"] * 2)
+        self.assertEqual(blocks[1]["text"], blocks[4]["text"])
+        self.assertEqual(blocks[2]["url"], blocks[5]["url"])
+        self.assertNotEqual(blocks[2]["id"], blocks[5]["id"])
+        self.assertEqual(next_blocks[2]["url"], table.image.uri)
 
     # 证据不足时，检查提交字段使用 is_blank，且检索停在首轮。
     def test_missing_evidence_returns_blank_without_more_search(self):

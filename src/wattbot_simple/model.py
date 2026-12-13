@@ -2,13 +2,13 @@
 
 import os
 from base64 import b64encode
-from pathlib import Path
+
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
 from langchain_core.messages.content import create_image_block, create_text_block
 from langchain_openai import ChatOpenAI
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+from wattbot_simple import ROOT_DIR
 
 # 要求视觉模型依据图中可见内容生成英文检索描述。
 VISUAL_DESCRIPTION_PROMPT = (
@@ -39,17 +39,21 @@ def create_llm(thinking="none"):
     )
 
 
-# 将内嵌图片或解析产物中的图片文件转成模型可读取的图片块。
-def load_image_block(image, document_dir):
+# 图片数据可在同一题中复用，每次创建消息块时仍由框架分配独立标识。
+def load_image_data(image, document_dir):
     uri = str(image.uri)
     if uri.startswith("data:"):
-        return create_image_block(url=uri)
+        return {"url": uri}
     # 兼容 Windows 建库写入 document.json 的反斜杠相对路径。
     image_path = document_dir / uri.replace("\\", "/")
-    return create_image_block(
-        base64=b64encode(image_path.read_bytes()).decode("ascii"),
-        mime_type=image.mimetype,
-    )
+    return {
+        "base64": b64encode(image_path.read_bytes()).decode("ascii"),
+        "mime_type": image.mimetype,
+    }
+
+
+def load_image_block(image, document_dir):
+    return create_image_block(**load_image_data(image, document_dir))
 
 
 # 发送原图和描述要求，提取供建库检索使用的文字。

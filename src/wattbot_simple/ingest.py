@@ -8,12 +8,14 @@ from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.transforms.chunker import HybridChunker, DocChunk, DocMeta
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
-from docling_core.types.doc import ImageRef, ImageRefMode, TextCellUnit, TextItem
+from docling_core.types.doc import (
+    ImageRef, ImageRefMode, Size, TextCellUnit, TextItem,
+)
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from wattbot_simple.model import describe_image, load_image_block
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+from wattbot_simple import EMBEDDING_MODEL, ROOT_DIR
+from wattbot_simple.model import describe_image, load_image_block
 
 
 # 创建 PDF 转换器和分块器，供多篇论文共用。
@@ -35,7 +37,7 @@ def create_converter_and_chunker():
     )
     # 使用向量模型配套的分词器计算分块长度。
     tokenizer = HuggingFaceTokenizer.from_pretrained(
-        model_name="BAAI/bge-small-en-v1.5",
+        model_name=EMBEDDING_MODEL,
         max_tokens=400,
     )
     chunker = HybridChunker(tokenizer=tokenizer)
@@ -130,13 +132,14 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
         if table_image is None:
             raise ValueError(f"{pdf_path.name} 的第 {num + 1} 个表格无法生成原图")
 
-        table_image_path = output_dir / f"table_{num}.png"
-        table_image.save(table_image_path)
-        table.image = ImageRef.from_pil(
-            table_image,
+        image_name = Path(f"table_{num}.png")
+        table_image.save(output_dir / image_name)
+        table.image = ImageRef(
+            mimetype="image/png",
             dpi=pdf_document.pages[table.prov[0].page_no].image.dpi,
+            size=Size(width=table_image.width, height=table_image.height),
+            uri=image_name,
         )
-        table.image.uri = Path(table_image_path.name)
 
     # 图表已有独立图片，无需再将整页图像保存到解析产物中。
     for page in pdf_document.pages.values():
@@ -150,19 +153,14 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
     )
 
     # 使用保存好的图表生成检索描述，并保留描述与原始元素的对应关系。
-    def describe_visual_items():
-        descriptions = []
-        for item in [*pdf_document.pictures, *pdf_document.tables]:
-            image_block = load_image_block(item.image, output_dir)
-            description = describe_image(vlm, image_block)
-            if not description:
-                raise ValueError(
-                    f"{pdf_path.name} 的图表 {item.self_ref} 未生成描述"
-                )
-            descriptions.append((item, description))
-        return descriptions
+    visual_descriptions = []
+    for item in [*pdf_document.pictures, *pdf_document.tables]:
+        image_block = load_image_block(item.image, output_dir)
+        description = describe_image(vlm, image_block)
+        if not description:
+            raise ValueError(f"{pdf_path.name} 的图表 {item.self_ref} 未生成描述")
+        visual_descriptions.append((item, description))
 
-    visual_descriptions = describe_visual_items()
     return chunk_pdf_document(
         pdf_path, pdf_document, document_path, chunker, parsed_pages,
         visual_descriptions,

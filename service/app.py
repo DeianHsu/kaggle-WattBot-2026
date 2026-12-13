@@ -9,7 +9,8 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, StringConstraints
 
-from wattbot_simple.generate import extract_paper_id, generate_answer
+from wattbot_simple import PAPERS_DIR, ROOT_DIR
+from wattbot_simple.generate import generate_answer
 from wattbot_simple.index import index_pdf, open_chroma_store
 from wattbot_simple.model import create_llm
 from wattbot_simple.retrieve import (
@@ -18,8 +19,6 @@ from wattbot_simple.retrieve import (
     retrieve_evidence,
 )
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
-PAPERS_DIR = ROOT_DIR / "papers"
 METADATA_PATH = ROOT_DIR / "input" / "metadata.csv"
 
 
@@ -121,7 +120,7 @@ def answer(body: AnswerRequest, request: Request) -> AnswerResponse:
     pages_by_paper: dict[str, set[int]] = {}
     for label in result["citations"]:
         citation = citation_map[label]
-        paper_id = extract_paper_id(citation["source"])
+        paper_id = citation["paper_id"]
         pages_by_paper.setdefault(paper_id, set()).update(citation["pages"])
 
     citations = [

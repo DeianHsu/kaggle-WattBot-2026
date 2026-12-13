@@ -5,17 +5,15 @@ import csv
 import json
 from pathlib import Path
 
+from wattbot_simple import ROOT_DIR
 from wattbot_simple.cost import record_cost
-from wattbot_simple.generate import extract_paper_id, generate_answer
+from wattbot_simple.generate import generate_answer
 from wattbot_simple.index import open_chroma_store
 from wattbot_simple.model import create_llm
 from wattbot_simple.retrieve import (
     create_evidence_retriever,
     retrieve_evidence,
 )
-
-
-ROOT_DIR = Path(__file__).resolve().parents[2]
 
 # 提交文件的列名和顺序，写入结果和检查续跑文件时共用。
 COLUMNS = (
@@ -43,8 +41,7 @@ def predict_question(question, retriever, llm, paper_urls):
     else:
         # 将证据标签合并为论文标识，再从元数据中取得对应链接。
         paper_ids = list(dict.fromkeys(
-            extract_paper_id(citation_map[label]["source"])
-            for label in result["citations"]
+            citation_map[label]["paper_id"] for label in result["citations"]
         ))
         ref_id = json.dumps(paper_ids)
         ref_url = json.dumps([paper_urls[paper_id] for paper_id in paper_ids])

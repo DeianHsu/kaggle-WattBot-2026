@@ -1,7 +1,7 @@
 # 将检索到的文本、表格和原图组装成带标签的证据。
-# 根据证据生成并校验答案，记录标签对应的论文来源、页码和文本块标识。
+# 根据证据生成并校验答案，记录标签对应的论文编号和页码。
 
-from functools import lru_cache
+from functools import cache, lru_cache
 import json
 from pathlib import Path, PurePosixPath
 
@@ -9,11 +9,10 @@ from docling_core.types import DoclingDocument
 from docling_core.types.doc import RefItem
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.messages.content import create_text_block
+from langchain_core.messages.content import create_image_block, create_text_block
 
-from wattbot_simple.model import load_image_block
-
-ROOT_DIR = Path(__file__).resolve().parents[2]
+from wattbot_simple import ROOT_DIR
+from wattbot_simple.model import load_image_data
 
 
 # 兼容 Windows 与 Linux 索引路径，统一提取论文标识。
@@ -83,9 +82,27 @@ def _build_answer_prompt(*, follow_question_language: bool) -> str:
         "(for example, answer in Simplified Chinese if the question is in Chinese).",
         1,
     )
+
+
+def _load_visual(document_path, ref, label):
+    document = _load_docling_document(str(document_path))
+    element = RefItem(cref=ref).resolve(document)
+    table_text = None
+    if label == "table":
+        table_text = (
+            "The extracted table text may be incomplete or misaligned. "
+            "Use the original image below to verify the values, rows, "
+            "and columns.\n"
+            + element.export_to_html(doc=document)
+        )
+    return table_text, load_image_data(element.image, document_path.parent)
+
+
 def build_evidence_blocks(evidence):
     evidence_blocks = []
     citation_map = {}
+    # 同一题的多个检索块可能引用同一图表，只复用图文数据，保留每次出现的位置。
+    load_visual = cache(_load_visual)
 
     for num, chunk in enumerate(evidence):
         # 将检索文字和论文标识放在同一个证据标签下。
@@ -112,32 +129,20 @@ def build_evidence_blocks(evidence):
             for item in items
             for prov in item["prov"]
         })
-        citation_map[label] = {
-            "chunk_id": metadata["chunk_id"],
-            "source": metadata["source"],
-            "pages": pages,
-        }
+        citation_map[label] = {"paper_id": paper_id, "pages": pages}
 
         if not visual_items:
             continue
 
         # 按原始元素标识取回完整图表，补充检索文字没有包含的内容。
         document_path = _resolve_document_path(metadata["document_path"], paper_id)
-        pdf_document = _load_docling_document(str(document_path))
         for item in visual_items:
-            element = RefItem(cref=item["self_ref"]).resolve(pdf_document)
-            if item["label"] == "table":
-                # 解析文字作为辅助，原表图片用于核对数据和行列对应关系。
-                evidence_blocks.append(
-                    create_text_block(
-                        "The extracted table text may be incomplete or misaligned. "
-                        "Use the original image below to verify the values, rows, "
-                        "and columns.\n"
-                        + element.export_to_html(doc=pdf_document)
-                    )
-                )
-            # 图表共用图片读取与编码逻辑，让模型直接查看原图。
-            evidence_blocks.append(load_image_block(element.image, document_path.parent))
+            table_text, image_data = load_visual(
+                document_path, item["self_ref"], item["label"],
+            )
+            if table_text is not None:
+                evidence_blocks.append(create_text_block(table_text))
+            evidence_blocks.append(create_image_block(**image_data))
     return evidence_blocks, citation_map
 
 
