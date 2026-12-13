@@ -2,10 +2,11 @@
 # 保存结构化解析文档和图表原图，供回答时回查完整证据。
 
 from pathlib import Path
+
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
-from docling_core.transforms.chunker import HybridChunker, DocChunk, DocMeta
+from docling_core.transforms.chunker import HybridChunker
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
 from docling_core.types.doc import (
     ImageRef, ImageRefMode, Size, TextCellUnit, TextItem,
@@ -47,10 +48,34 @@ def create_converter_and_chunker():
 def chunk_pdf_document(
     pdf_stem, pdf_document, chunker, parsed_pages, visual_descriptions,
 ):
-    # 由分块器处理正文和表格，保留后续回查原文所需的元素标识。
-    docling_chunks = list(chunker.chunk(pdf_document))
+    chunks = []
 
-    # 图表补充文字共用分词器和长度限制，避免追加的文字块超长。
+    def add_chunk(text, items):
+        chunk_id = f"{pdf_stem}_{len(chunks)}"
+        pages = sorted({prov.page_no for item in items for prov in item.prov})
+        metadata = {
+            "chunk_id": chunk_id,
+            "pdf_stem": pdf_stem,
+            "pages": pages,
+        }
+        # 页码可以合并，图表要按原顺序逐个展示。Chroma 不接受空列表。
+        visual_refs = [
+            item.self_ref
+            for item in items
+            if item.label in {"table", "picture"}
+        ]
+        if visual_refs:
+            metadata["visual_refs"] = visual_refs
+        chunks.append(Document(
+            id=chunk_id, page_content=text, metadata=metadata,
+        ))
+
+    # 只有原生分块需要 Docling 补充章节标题等上下文。
+    for chunk in chunker.chunk(pdf_document):
+        if chunk.text.strip():
+            add_chunk(chunker.contextualize(chunk), chunk.meta.doc_items)
+
+    # 图题和表格原文与正文共用分词器和长度限制。
     text_splitter = RecursiveCharacterTextSplitter.from_huggingface_tokenizer(
         chunker.tokenizer.get_tokenizer(),
         chunk_size=chunker.tokenizer.get_max_tokens(),
@@ -66,11 +91,8 @@ def chunk_pdf_document(
             )
             if isinstance(item, TextItem)
         ).strip()
-
-        docling_chunks.extend(
-            DocChunk(text=picture_text_chunk, meta=DocMeta(doc_items=[picture]))
-            for picture_text_chunk in text_splitter.split_text(picture_text)
-        )
+        for text in text_splitter.split_text(picture_text):
+            add_chunk(text, [picture])
 
     # 补取表格区域内的原始文字，减少表格解析遗漏对检索的影响。
     for table in pdf_document.tables:
@@ -82,56 +104,20 @@ def chunk_pdf_document(
                 bbox=table_prov.bbox,
             )
         )
-        docling_chunks.extend(
-            DocChunk(
-                text=table_text_chunk,
-                meta=DocMeta(doc_items=[table]),
-            )
-            for table_text_chunk in text_splitter.split_text(table_text)
-        )
+        for text in text_splitter.split_text(table_text):
+            add_chunk(text, [table])
 
     # 每条描述只引用一张原图或表格截图，命中时沿用该元素的原图和页码。
-    docling_chunks.extend(
-        DocChunk(text=description, meta=DocMeta(doc_items=[item]))
-        for item, description in visual_descriptions
-    )
-
-    chunks = []
-    for chunk in docling_chunks:
-        if not chunk.text.strip():
-            continue
-
-        chunk_id = f"{pdf_stem}_{len(chunks)}"
-        items = chunk.meta.doc_items
-        pages = sorted({prov.page_no for item in items for prov in item.prov})
-        metadata = {
-            "chunk_id": chunk_id,
-            "pdf_stem": pdf_stem,
-            "pages": pages,
-        }
-        # 页码可以合并，图表要按原顺序逐个展示。Chroma 不接受空列表。
-        visual_refs = [
-            item.self_ref
-            for item in items
-            if item.label in {"table", "picture"}
-        ]
-        if visual_refs:
-            metadata["visual_refs"] = visual_refs
-
-        chunks.append(Document(
-            id=chunk_id,
-            page_content=chunker.contextualize(chunk),
-            metadata=metadata,
-        ))
+    for item, description in visual_descriptions:
+        if description.strip():
+            add_chunk(description, [item])
     return chunks
 
 
 # 解析一篇 PDF，保存原始解析产物并返回检索块。
 def ingest_pdf(pdf_path, converter, chunker, vlm):
-    # 同时保留解析文档和原始页面文字，供表格文字补充使用。
     pdf_result = converter.convert(pdf_path)
     pdf_document = pdf_result.document
-    parsed_pages = {page.page_no: page.parsed_page for page in pdf_result.pages}
 
     # 将结构化文档和图片保存到论文对应目录，供问答时回查完整证据。
     output_dir = ARTIFACTS_DIR / pdf_path.stem
@@ -152,9 +138,15 @@ def ingest_pdf(pdf_path, converter, chunker, vlm):
             uri=image_name,
         )
 
-    # 图表已有独立图片，无需再将整页图像保存到解析产物中。
-    for page in pdf_document.pages.values():
-        page.image = None
+    # 裁表后只保留页面文字，关闭 Docling 缓存的原尺寸和放大后的整页图像。
+    parsed_pages = {}
+    for page in pdf_result.pages:
+        parsed_pages[page.page_no] = page.parsed_page
+        pdf_document.pages[page.page_no].image = None
+        for image in (page.get_image(scale=1.0), page.image):
+            if image is not None:
+                image.close()
+    del pdf_result
 
     # 在结构化文档里保存图片引用，供答题时按元素取回原图。
     pdf_document.save_as_json(
