@@ -184,36 +184,58 @@ class PredictionFlowTest(unittest.TestCase):
         self.assertEqual(record["cache_hit_tokens"], 6)
         self.assertEqual(self._cost()["total"]["total_tokens"], 24)
 
-    # 验证输出校验失败后保留用量，重跑时从失败的题目继续。
+    # 引用无效时把原文发回模型，纠正成功后再使用去掉空白的答案。
+    def test_correction_keeps_original_output(self):
+        raw = {
+            "answer": " 结果为 12% \n",
+            "answer_value": " 12 ",
+            "explanation": " 见原文。 ",
+            "supporting_materials": " 12 percent ",
+            "citations": ["Evidence_1"],
+        }
+        original = json.dumps(raw, ensure_ascii=False)
+        llm = Mock()
+        llm.invoke.side_effect = [raw, {**raw, "citations": ["Evidence_0"]}]
+
+        result, _ = generate.generate_answer(
+            "How much?", [_chunk("a")], llm, "percent",
+        )
+
+        messages = llm.invoke.call_args.args[0]
+        self.assertEqual(messages[-2].content, original)
+        self.assertEqual(result["answer"], "结果为 12%")
+        self.assertEqual(result["answer_value"], "12")
+
+    # 同批第二题失败时保留两题用量，续跑只补第二题。
     def test_failed_prediction_preserves_usage_and_can_resume(self):
+        with self.questions.open("a", encoding="utf-8") as file:
+            file.write("q2,What was the second measurement?,percent\n")
         self.retriever.invoke.return_value = [_chunk("a")]
-        self._set_responses({"queries": []}, {}, {})
+        answer = {
+            "answer": "12 percent",
+            "answer_value": "12",
+            "explanation": "The source reports 12 percent.",
+            "supporting_materials": "12 percent",
+            "citations": ["Evidence_0"],
+        }
+        self._set_responses({"queries": []}, answer, {"queries": []}, {}, {})
 
         with self.assertRaises(OutputParserException):
             self._run()
 
-        self.assertEqual(predict.read_completed_ids(self.output), [])
-        record, = self._cost()["records"]
-        self.assertEqual(record["status"], "failed")
-        self.assertEqual(record["total_tokens"], 36)
-
-        self._set_responses(
-            {"queries": []},
-            {
-                "answer": "12 percent",
-                "answer_value": "12",
-                "explanation": "The source reports 12 percent.",
-                "supporting_materials": "12 percent",
-                "citations": ["Evidence_0"],
-            },
-        )
-        self._run()
-        self._run()
-
         self.assertEqual(predict.read_completed_ids(self.output), ["q1"])
+        first, failed = self._cost()["records"]
+        self.assertEqual(first["total_tokens"], 24)
+        self.assertEqual(failed["total_tokens"], 36)
+
+        self._set_responses({"queries": []}, answer)
+        self._run()
+        self._run()
+
+        self.assertEqual(predict.read_completed_ids(self.output), ["q1", "q2"])
         cost = self._cost()
         self.assertEqual(
-            [record["status"] for record in cost["records"]],
-            ["failed", "success"],
+            [(r["id"], r["status"]) for r in cost["records"]],
+            [("q1", "success"), ("q2", "failed"), ("q2", "success")],
         )
-        self.assertEqual(cost["total"]["total_tokens"], 60)
+        self.assertEqual(cost["total"]["total_tokens"], 84)

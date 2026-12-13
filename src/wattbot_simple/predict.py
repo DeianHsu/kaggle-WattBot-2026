@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from wattbot_simple import ROOT_DIR
-from wattbot_simple.cost import record_cost
+from wattbot_simple.cost import load_cost, record_cost
 from wattbot_simple.generate import generate_answer
 from wattbot_simple.index import open_chroma_store
 from wattbot_simple.model import create_llm
@@ -129,19 +129,19 @@ def predict(questions_path, output_path, ids=None, chroma_store=None, thinking="
     retriever = create_evidence_retriever(chroma_store)
     llm = create_llm(thinking=thinking).with_structured_output(method="json_mode")
 
-    # 成本单独保存，沿用提交文件名，续跑时继续累计已有账目。
-    cost_path = output_path.with_name(f"{output_path.stem}_cost.json")
-
     # 以追加模式写结果，只有空文件才写入表头。
     with output_path.open("a", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=COLUMNS)
         if file.tell() == 0:
             writer.writeheader()
 
+        # 成本单独保存，续跑时继续累计已有账目。
+        cost_path = output_path.with_name(f"{output_path.stem}_cost.json")
+        cost = load_cost(cost_path)
         for number, question in enumerate(questions[start:], start + 1):
             question_id = question["id"]
             print(f"正在处理题目 {question_id}", flush=True)
-            with record_cost(cost_path, question_id):
+            with record_cost(cost_path, cost, question_id):
                 prediction = predict_question(question, retriever, llm, paper_urls)
 
             # 成本保存成功后再写提交记录，避免续跑跳过尚未记录成本的题目。

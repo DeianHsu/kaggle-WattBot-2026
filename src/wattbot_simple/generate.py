@@ -135,9 +135,8 @@ def generate_answer(
     # 解析或校验输出失败时，把错误反馈给模型，最多纠正一次。
     for attempt in range(2):
         try:
-            result = llm.invoke(messages)
-            result = normalize_prediction_result(result, citation_map)
-            break
+            raw = llm.invoke(messages)
+            return normalize_prediction_result(raw, citation_map), citation_map
         except OutputParserException as exc:
             if attempt == 1:
                 raise
@@ -155,46 +154,43 @@ def generate_answer(
                 )),
             ])
 
-    return result, citation_map
-
 
 # 校验模型输出并去除字符串首尾空白，保留错误输出供模型纠正。
 def normalize_prediction_result(result, citation_map):
-    result_json = json.dumps(result, ensure_ascii=False)
+    def invalid(message):
+        return OutputParserException(
+            message, llm_output=json.dumps(result, ensure_ascii=False)
+        )
+
     if not isinstance(result, dict):
-        raise OutputParserException(
-            "The output must be a JSON object.", llm_output=result_json
-        )
+        raise invalid("The output must be a JSON object.")
 
-    for field in ("answer", "answer_value", "supporting_materials", "explanation"):
-        if field not in result or not isinstance(result[field], str):
-            raise OutputParserException(
-                f"{field} is missing or is not a string.", llm_output=result_json
+    # 全部校验通过后再写回，纠错时保留原文中的空白。
+    text = {}
+    fields = ("answer", "answer_value", "supporting_materials", "explanation")
+    for field in fields:
+        value = result.get(field)
+        if not isinstance(value, str):
+            raise invalid(f"{field} is missing or is not a string.")
+        text[field] = value.strip()
+
+    citations = result.get("citations")
+    if not isinstance(citations, list):
+        raise invalid("citations must be a list of strings.")
+    for label in citations:
+        if not isinstance(label, str) or label not in citation_map:
+            raise invalid(
+                "The citations list contains an invalid evidence label."
             )
-        result[field] = result[field].strip()
-
-    if "citations" not in result or not isinstance(result["citations"], list):
-        raise OutputParserException(
-            "citations must be a list of strings.", llm_output=result_json
+    if not (text["answer"] and text["answer_value"] and text["explanation"]):
+        raise invalid(
+            "answer, answer_value, and explanation must be non-empty."
         )
-    if any(
-        not isinstance(label, str) or label not in citation_map
-        for label in result["citations"]
+    if text["answer_value"] != "is_blank" and (
+        not citations or not text["supporting_materials"]
     ):
-        raise OutputParserException(
-            "The citations list contains an invalid evidence label.",
-            llm_output=result_json,
+        raise invalid(
+            "An answerable question requires citations and supporting_materials."
         )
-    if not all(result[field] for field in ("answer", "answer_value", "explanation")):
-        raise OutputParserException(
-            "answer, answer_value, and explanation must be non-empty.",
-            llm_output=result_json,
-        )
-    if result["answer_value"] != "is_blank" and (
-        not result["citations"] or not result["supporting_materials"]
-    ):
-        raise OutputParserException(
-            "An answerable question requires citations and supporting_materials.",
-            llm_output=result_json,
-        )
+    result.update(text)
     return result

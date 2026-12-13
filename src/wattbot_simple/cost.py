@@ -21,20 +21,19 @@ TOTAL_FIELDS = (
 )
 
 
-# 每次处理一道题都写一条账目，补跑同一道题时追加记录。
-@contextmanager
-def record_cost(cost_path, question_id):
-    # 续跑沿用已有账目；损坏的文件直接报错，避免覆盖历史成本。
+# 每批只加载一次账目，读取失败时直接报错，避免覆盖历史成本。
+def load_cost(cost_path):
     if cost_path.exists():
         with cost_path.open(encoding="utf-8") as file:
-            cost = json.load(file)
-    else:
-        cost = {
-            "records": [],
-            "total": dict.fromkeys(TOTAL_FIELDS, 0),
-        }
-        cost["total"]["unknown_usage_count"] = 0
+            return json.load(file)
+    total = dict.fromkeys(TOTAL_FIELDS, 0)
+    total["unknown_usage_count"] = 0
+    return {"records": [], "total": total}
 
+
+# 每次处理一道题都写一条账目，补跑同一道题时追加记录。
+@contextmanager
+def record_cost(cost_path, cost, question_id):
     # 保存开始时间，单题用时覆盖检索和回答，不计账目读写。
     started_at = datetime.now().astimezone()
     record = {
