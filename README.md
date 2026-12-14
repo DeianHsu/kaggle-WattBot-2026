@@ -1,175 +1,205 @@
 # WattBot Simple
 
-面向复杂技术文档（正文、表格与图表）的多模态检索增强生成（RAG）问答系统。  
-支持对本地 PDF 文档库进行图文表解析、混合检索与精确页码溯源，提供 FastAPI 在线问答与增量入库接口，可接入本地 Dify 对话流发布为带 PDF 页码链接的 Web 问答应用，同时也支持离线批量评测。
+WattBot Simple 是面向论文的检索增强生成（RAG）问答系统。它从本地 PDF 中检索正文、表格和图片，给出答案、引用论文和证据页码。支持 FastAPI 在线问答和 WattBot 2026 比赛批量预测。
 
-## 核心特性
+首次使用请先[准备环境和数据](#环境与数据)，再[构建索引](#构建索引)。已有索引时，可直接[启动问答服务](#启动服务)或[批量预测](#批量预测与评测)。
 
-- **多模态解析与原图回溯**：使用 Docling 解析 PDF 正文、表格和图片并保留元素页码映射；离线通过视觉模型（VLM）生成图表检索描述入库，问答命中图表时回传原表 HTML 与原图供多模态模型核对。
-- **混合检索与结构化校验**：通过 LLM 规划英文检索短语（支持跨语言提问），结合 Chroma 向量检索与 BM25 关键词检索双路召回，经 BGE Cross-Encoder 重排汇总证据；作答阶段执行 JSON 结构化校验与失败自纠错重试，证据不足时返回 `is_blank` 拒答。
-- **FastAPI 服务、容器化部署与 Dify 接入**：提供 `/health`、`/answer`（按提问语言作答并聚合去重页码）与 `/ingest`（单篇 PDF 增量入库与索引刷新）接口；支持 Docker Compose 一键容器化部署（含数据挂载、模型缓存卷、健康检查及跨平台索引路径兼容），并可接入本地 Dify 对话流展示带 PDF 页码链接的问答结果。
+PDF 解析、向量化、检索和重排在本地完成。**建库和问答会调用 DeepSeek，需联网且可能产生费用。** 建库时发送图片和表格截图以生成检索描述，问答时发送问题、答案单位、检索到的证据文字和相关图表。
 
-## 系统架构
+<details>
+<summary>查看建库与问答流程图</summary>
 
 ```mermaid
 flowchart TB
-    subgraph ingest["文档建库（批量 / POST /ingest 增量）"]
-        PDF["PDF 文档"] --> Parse["Docling 解析正文、表格与图片"]
-        Parse --> Chunks["分块并保留元素页码映射"]
-        Parse -->|"图表与原表截图"| VLM["VLM 生成图表检索描述"] --> Chunks
-        Parse --> Artifacts[("结构化文档与原图<br/>artifacts/")]
-        Chunks -->|"BGE 向量化"| Chroma[("Chroma 索引<br/>chroma_db/")]
-    end
-
-    subgraph qa["在线问答流程（POST /answer）"]
-        Client["调用方 / Dify Web 应用"] -->|"中/英文提问"| API["FastAPI 服务（service/app.py）"]
-        API --> Planner["Query Planning<br/>规划英文检索短语"]
-        Planner --> Retrieve["Chroma 向量 + BM25 双路召回<br/>BGE Cross-Encoder 重排"]
-        Retrieve --> Generate["组装图文证据（命中图表回传原图）<br/>JSON 校验自纠错 / is_blank 拒答"]
-        Generate -->|"答案 + 去重页码与链接"| API
-    end
-
-    Chroma --> Retrieve
-    Artifacts -->|"取回原图与原表 HTML"| Generate
+    PDF["带文本层的 PDF"] --> Parse["Docling 解析与分块"]
+    Parse -->|"图片、表格截图"| Describe["DeepSeek 生成图表描述"]
+    Parse -->|"正文、图题、表格文字"| Index[("Chroma 索引")]
+    Describe --> Index
+    Parse --> Files[("结构化文档与图表原图")]
+    Question["问题与答案单位"] --> Plan["DeepSeek 规划英文子查询"]
+    Plan -->|"原问题与子查询"| Search["向量检索 + BM25 关键词检索<br/>BGE 重排、合并证据"]
+    Index --> Search
+    Search --> Answer["DeepSeek 生成答案"]
+    Files -->|"命中的原图与表格 HTML"| Answer
+    Answer --> Check["本地校验回答格式与引用标签"]
+    Check --> API["在线回答与引用页码"]
+    Check --> CSV["批量提交文件与用量记录"]
 ```
 
-## 评测结果
+</details>
 
-评测配置：`deepseek-flash`（关闭思考），本地索引覆盖 **122 份论文、12,006 个检索块**。
+## 历史评测
 
-| 数据集 | 完成题数 | 评分方式 | 总分 | 累计用时 / 均题用时 | 估算费用（高峰口径） | 详细报告 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 验证集（`train_QA.csv`） | 245 / 245 | 比赛评分器 | **0.8820** | 941.66s / 3.84s | 约 3.63 元 | [验证集评测报告](reports/验证集评测/验证集评测报告.md) |
-| 测试集（`test_Q.csv`） | 317 / 317 | Kaggle 提交 | **0.867** | 1,369.56s / 4.32s | 约 5.42 元 | [测试集提交报告](reports/测试集提交/测试集提交报告.md) |
+两批预测均于 2026 年 11 月 22 日完成，使用 `deepseek-flash`，关闭思考。索引覆盖 122 篇论文、12,006 个检索块。
 
-**验证集细分维度表现**（见 [score.txt](reports/验证集评测/score.txt)）：
-- 表格类题目（Table）：**0.959**（36 / 38）
-- 图表类题目（Figure）：**0.912**（15 / 17）
-- 引用溯源 F1（Ref F1）：**0.916**（Precision `0.908` / Recall `0.944`）
-- 证据不足拒答一致性（NA agreement）：**0.996**
-- 测试集输入缓存命中率：**38.035%**
+| 数据集 | 题数 | 答案值匹配率 | 得分 | 报告 |
+| --- | ---: | ---: | --- | --- |
+| 训练集（本地验证） | 245 | 86.5%（212/245） | **0.8820**（本地评分器） | [验证集评测](reports/验证集评测/验证集评测报告.md) |
+| 测试集 | 317 | 未提供标准答案 | **0.867**（Kaggle，原报告记录） | [测试集提交](reports/测试集提交/测试集提交报告.md) |
 
-## 项目结构
+可以用归档预测[复算验证集得分](reports/验证集评测/验证集评测报告.md#复算归档成绩)，无需建库或调用模型。
 
-```text
-Dockerfile                   # 分层构建 Python 3.14 + uv 运行镜像
-docker-compose.yml           # 本地私有化编排（回环端口、数据挂载、HF 模型缓存卷、健康检查）
-service/
-└── app.py                   # FastAPI 在线问答（/answer）、增量入库（/ingest）与健康检查（/health）
-src/wattbot_simple/
-├── ingest.py                # Docling 解析、原表截图保存、VLM 图表描述与分块
-├── index.py                 # 单篇增量入库与批量建库
-├── retrieve.py              # Query Planning、Chroma + BM25 混合召回与 BGE 重排
-├── generate.py              # 按论文编号回查图表、组装证据、JSON 校验自纠错与拒答
-├── model.py                 # DeepSeek 模型客户端与图片块编码
-├── predict.py               # 离线批量预测、断点续跑与引用还原
-├── cost.py                  # 逐题耗时、词元与费用核算
-└── main.py                  # 建库与预测组合入口
-tests/
-├── test_api.py              # FastAPI 接口、增量入库与跨平台路径兼容离线单测
-└── test_prediction_flow.py  # 检索规划、引用还原、拒答与断点续跑离线单测
-```
+## 环境与数据
 
-## 环境准备
-
-需要 **Python 3.14+** 与 **uv**。在项目根目录安装依赖（含 FastAPI / Uvicorn 服务依赖；Windows x64 锁文件固定了 CUDA 13.2 构建 `torch==2.15.0+cu132` 与 `torchvision==0.29.2+cu132`）：
+以下命令在项目根目录的 PowerShell 中执行。使用 Python 3.14 及以上版本和 uv 安装依赖，`--extra api` 包含 FastAPI 和 Uvicorn。Windows x64 环境锁定了 PyTorch 和 torchvision 的 CUDA 13.2 构建。
 
 ```powershell
 uv sync --locked --extra api
 ```
 
-在项目根目录创建 `.env`：
+建库和问答需要在根目录的 `.env` 文件中配置密钥。
 
 ```dotenv
 DEEPSEEK_API_KEY=填写密钥
 ```
 
-本地数据目录约定（不纳入版本控制）：
+论文、比赛数据和评分器需自行准备。默认关闭光学字符识别（OCR），建议使用能选中文字的 PDF。
 
-| 路径 | 说明 |
+| 路径 | 何时需要 |
 | --- | --- |
-| `papers/` | PDF 论文目录，文件名主干对应 `metadata.csv` 中的 `id` |
-| `input/metadata.csv` | 论文编号与原文链接映射（可选，缺失时仍返回文档编号与页码） |
-| `input/train_QA.csv` / `input/test_Q.csv` | 验证集（245 题）与测试集（317 题） |
+| `papers/*.pdf` | 首次建库。文件名去掉扩展名后作为论文编号，例如 `luccioni2025c.pdf` 对应 `luccioni2025c` |
+| `input/metadata.csv` | 批量预测必需，至少包含 `id,url` 两列并覆盖可能引用的论文。在线问答可省略，未登记的论文仍返回编号和页码，链接为空 |
+| `input/train_QA.csv` | 生成验证集预测或用标准答案评分 |
+| `input/test_Q.csv` | 生成测试集提交文件 |
+| `input/Score.py` | 使用比赛评分器复算验证集得分 |
 
-## 快速开始
+## 构建索引
 
-### 1. 构建本地索引（首次运行）
-
-解析 `papers/` 中尚未入库的 PDF，保存原图和原表截图，生成图表描述并写入 `chroma_db/`：
+首次使用时，将至少一篇 PDF 放入 `papers/` 后运行以下命令。服务启动需要非空索引，第一篇论文需通过命令行入库。
 
 ```powershell
 .\.venv\Scripts\python.exe -m wattbot_simple.index
 ```
 
-每个检索块在分块时记录 `chunk_id`、`pdf_stem` 和页码列表 `pages`，包含图表时再记录按原文顺序排列的 `visual_refs`。图表从 `artifacts/<pdf_stem>/document.json` 和同目录的图片读取，迁移部署时请一并保留 `chroma_db/` 和 `artifacts/`。
+建库会跳过已有论文编号。迁移部署时一起复制 `chroma_db/` 和 `artifacts/`，前者存放检索块，后者保存结构化文档和图表原图。
 
-旧版 `dl_meta` 索引需要先迁移或另建新库。增量建库会跳过已有论文，无法自动转换旧格式。
+替换同名论文或从旧版 `dl_meta` 索引重建时，先确认 `papers/` 中有全部所需的 PDF。停止服务，将上述两个目录一起移到备份位置，再运行建库命令。重建会重新调用模型生成图表描述。
 
-### 2. 启动在线 API 服务
+## 启动服务
 
-**方式 A：Docker Compose 容器化部署（推荐）**
+已有索引后，任选一种方式启动。以下示例都只监听本机的 `127.0.0.1:8000`。
 
-挂载本地 `chroma_db/`、`artifacts/`、`papers/` 与 `input/` 目录（兼容 Windows 建库索引在 Linux 容器内直接读取），并将 BGE 模型缓存在独立命名卷 `hf_cache` 中，避免重建容器重复下载：
+用 **Docker Compose** 启动时，容器挂载本机的 `chroma_db/`、`artifacts/`、`papers/` 和 `input/`，通过 `hf_cache` 卷保留模型缓存。首次启动需要下载模型，请等待服务状态变为 `healthy`。
 
 ```powershell
-# 构建并后台启动（首次会下载 BGE 模型，后续重建秒级复用分层与模型缓存）
 docker compose up -d --build
-
-# 确认健康检查通过（healthy）
 docker compose ps
 ```
 
-**方式 B：本地直接运行**
+也可以直接在**本机 Python 环境**中启动服务。
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn service.app:app --host 0.0.0.0 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn service.app:app --host 127.0.0.1 --port 8000
 ```
 
-启动后访问 `http://127.0.0.1:8000/docs`：
-- `GET /health`：检查服务就绪状态。
-- `POST /answer`：接收 `{"question": "...", "answer_unit": "..."}`，按提问语言作答并返回去重排序后的论文链接与 PDF 页码。
-- `POST /ingest`：接收 `{"filename": "xxx.pdf", "content_base64": "...", "url": "..."}`，校验 PDF 并增量写入 Chroma，刷新内存 BM25 索引。
+## 提问与上传
 
-### 3. 接入本地 Dify 对话流（可选）
+打开 [接口文档](http://127.0.0.1:8000/docs) 即可试用。`GET /health` 返回 `{"status":"ok"}` 表示服务已就绪。
 
-使用 Docker Desktop（WSL 2 + Ubuntu）部署 Dify 1.20.0 时：
-1. 在 Dify 的 `.env` 中配置 `SSRF_PROXY_ALLOW_PRIVATE_DOMAINS=host.docker.internal`，允许 `ssrf_proxy` 放行对 `8000` 端口的调用。
-2. 在 Dify 工作室创建 Chatflow，删除默认 LLM 节点，按以下链路连接（加入状态码条件分支，避免后端异常导致代码解析节点报错）：
-   ```text
-   用户输入 → 模板转换（tojson 安全转义）→ HTTP 请求（POST http://host.docker.internal:8000/answer）→ 条件分支（status_code == 200）
-                                                                                                         ├── IF   → 代码执行（格式化 Markdown 来源与页码）→ 直接回复
-                                                                                                         └── ELSE → 直接回复（状态码降级提示）
-   ```
-3. 发布为 Web App 后，即可用中/英文提问并点击来源链接核对 PDF 对应页码。
+### 提问 `POST /answer`
+
+`question` 必填，`answer_unit` 可省略。下面的示例使用比赛论文 `luccioni2025c`。
+
+```json
+{
+  "question": "在分析的 100 篇新闻中，有多少比例提到了每次 ChatGPT 查询耗电 3 Wh 或耗电量是谷歌搜索的 10 倍？",
+  "answer_unit": "percent"
+}
+```
+
+回答跟随提问语言。同一篇论文的页码会合并、去重并升序排列。以下为响应示例。
+
+```json
+{
+  "answer": "100 篇新闻中有 53% 提到了这两种说法中的至少一种。",
+  "citations": [
+    {
+      "paper_id": "luccioni2025c",
+      "url": "https://arxiv.org/pdf/2506.15572v1",
+      "pages": [5]
+    }
+  ]
+}
+```
+
+证据不足时，`answer` 会说明原因，`citations` 为空数组。引用页码表示证据块覆盖的页面。
+
+### 上传 `POST /ingest`
+
+上传时将 PDF 编码成 Base64，来源链接 `url` 可省略。将示例中的 `.\new-paper.pdf` 换成要上传的文件路径。
+
+```powershell
+$pdf = Get-Item .\new-paper.pdf
+$body = @{
+    filename = $pdf.Name
+    content_base64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pdf.FullName))
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ingest -ContentType 'application/json; charset=utf-8' -Body $body
+```
+
+入库成功后，服务刷新检索器，返回论文编号 `paper_id`、状态 `status`（`indexed`）和新增块数 `chunks_added`。同名文件不会覆盖磁盘上的 PDF，已入库的论文返回 `skipped`，新增块数为 0。
+
+即使跳过建库，非空的 `url` 也会更新当前进程的链接。要在重启后保留链接，请将论文编号和链接写入 `input/metadata.csv`。
+
+<details>
+<summary>接入本地 Dify 对话流</summary>
+
+以下配置适用于使用 Docker Desktop、WSL 2 和 Ubuntu 部署的 Dify 1.20.0。先确认 WattBot 服务已就绪。
+
+1. 在 Dify 的 `.env` 中设置 `SSRF_PROXY_ALLOW_PRIVATE_DOMAINS=host.docker.internal`，让请求代理能够访问宿主机上的服务。
+2. 新建对话流（Chatflow），将用户问题绑定到模板转换节点的 `question` 变量。用 `{"question": {{ question | tojson }}}` 生成请求体，保留引号和换行。
+3. 在 HTTP 请求节点中选择 `POST`，向 `http://host.docker.internal:8000/answer` 发送 JSON。状态码为 `200` 时解析 `answer` 和 `citations`，其他状态码返回服务异常提示。
+4. 将原文链接与页码组合成 `原文链接#page=页码`，和答案一起返回。链接为空时只展示论文编号和页码。
+
+</details>
+
+## 批量预测与评测
+
+题库至少需要 `id,question,answer_unit` 三列。批量预测按比赛格式用英文作答，无需启动 FastAPI。下面两条命令复用已有索引，分别生成验证集和测试集预测。若要先补齐 `papers/` 中尚未入库的论文再预测，将 `wattbot_simple.predict` 换成 `wattbot_simple.main`。
+
+```powershell
+.\.venv\Scripts\python.exe -m wattbot_simple.predict .\input\train_QA.csv .\submission_train_01.csv
+.\.venv\Scripts\python.exe -m wattbot_simple.predict .\input\test_Q.csv .\submission_test_01.csv
+```
+
+- **续跑**时重复原命令。已保存的题号应与本次题目顺序从第一题起一一对应，全部完成时程序直接退出。
+- **重新评测**或改变模型设置时，使用新的输出文件名，例如 `submission_test_02.csv`。程序不会因参数或题目内容变化自动重算。
+- **调试**时可在第二条命令末尾加 `--ids q002 q005`，按指定顺序处理两道测试题，另用独立输出文件。`--thinking` 支持 `none`（默认）、`low`、`high` 和 `max`。
+
+证据不足时，提交文件中的 `answer_value`、`ref_id`、`ref_url` 和 `supporting_materials` 都填 `is_blank`。给新预测评分时，将[评分命令](reports/验证集评测/验证集评测报告.md#复算归档成绩)中的归档路径替换为 `.\submission_train_01.csv`。
+
+### 用时与费用
+
+程序在输出文件旁逐题记录用时和用量，例如 `submission_train_01_cost.json`。计时从查询规划到答案校验结束，不含建库、批次初始化和文件写入。失败和纠错请求已返回的用量也会计入，整题未收到用量的尝试单独计数。
+
+程序和历史报告均按固定单价估算预测费用，实际结算以服务商账单为准。
+
+```text
+估算费用（元）=（缓存命中输入词元 × 0.04 + 未命中输入词元 × 2 + 输出词元 × 8）/ 1,000,000
+```
 
 ## 单元测试
 
-离线运行，不调用外部模型接口：
+测试使用模拟组件，可离线运行，无需模型密钥。
 
 ```powershell
 $env:PYTHONPATH="."
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-<details>
-<summary>离线批量评测与成本核算说明（复现评测数据用，点击展开）</summary>
-
-```powershell
-# 默认关闭思考，按已完成前缀支持断点续跑
-.\.venv\Scripts\python.exe -m wattbot_simple.predict .\input\test_Q.csv .\submission.csv
-
-# 开启最高思考强度（支持 none / low / high / max）
-.\.venv\Scripts\python.exe -m wattbot_simple.predict .\input\test_Q.csv .\submission_max.csv --thinking max
-
-# 指定题号调试
-.\.venv\Scripts\python.exe -m wattbot_simple.predict .\input\test_Q.csv .\submission_debug.csv --ids q002 q005
-```
-
-批量预测在输出同目录生成 `<文件名>_cost.json`，记录逐题用时（含检索、重排、证据组装、模型调用与输出校验）及词元消耗。估算费用按固定高峰单价计算（失败重试一并计入，仅作开发对比口径）：
+## 项目目录
 
 ```text
-费用（元）=（缓存命中词元 × 0.04 + 未命中词元 × 2 + 输出词元 × 8）/ 1,000,000
+src/wattbot_simple/
+├── ingest.py       PDF 解析、图表描述和分块
+├── index.py        建库与打开索引
+├── retrieve.py     查询规划、混合检索和重排
+├── generate.py     图文证据、作答和校验
+├── model.py        模型客户端和图片输入
+├── predict.py      批量预测与断点续跑
+├── cost.py         用量和费用记录
+└── main.py         建库后执行批量预测
+service/app.py      FastAPI 服务
+tests/              离线单元测试
+reports/            评测报告与归档结果
 ```
-
-</details>
